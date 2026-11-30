@@ -40,10 +40,12 @@ class SoundHandle implements Sound {
 
 const DEFAULT_MAX_VOICES = 8;
 
+// Callers check Number.isFinite first: NaN has no place in the range.
 function clamp(value: number, min: number, max: number): number {
-  if (Number.isNaN(value)) return min;
   return Math.min(max, Math.max(min, value));
 }
+
+const IOS_AUDIO_SESSIONS = ['none', 'ambient', 'playbackMixWithOthers'];
 
 function describe(source: SoundSource): string {
   return typeof source === 'number' ? `asset ${source}` : source;
@@ -96,13 +98,19 @@ export function createSfx(native: NativeSfx, resolveUri: ResolveUri) {
       report(new SfxError('CONFIG', `maxVoices must be a positive integer, got ${maxVoices}`));
       return;
     }
+    const iosAudioSession = options.iosAudioSession ?? 'none';
+    if (!IOS_AUDIO_SESSIONS.includes(iosAudioSession)) {
+      report(
+        new SfxError(
+          'CONFIG',
+          `iosAudioSession must be one of ${IOS_AUDIO_SESSIONS.join(', ')}, got ${iosAudioSession}`
+        )
+      );
+      return;
+    }
     let applied: boolean;
     try {
-      applied = native.configure(
-        maxVoices,
-        options.respectRingerMode ?? true,
-        options.iosAudioSession ?? 'none'
-      );
+      applied = native.configure(maxVoices, options.respectRingerMode ?? true, iosAudioSession);
     } catch (e) {
       report(new SfxError('CONFIG', `configure failed: ${asError(e).message}`));
       return;
@@ -205,10 +213,23 @@ export function createSfx(native: NativeSfx, resolveUri: ResolveUri) {
         report(new SfxError('NOT_LOADED', `${describe(source)} is not loaded`, source));
         return false;
       }
+      const optVolume = options?.volume ?? 1;
+      const optPan = options?.pan ?? 0;
+      if (!Number.isFinite(optVolume) || !Number.isFinite(optPan)) {
+        report(
+          new SfxError(
+            'PLAY_FAILED',
+            `${describe(sound.source)} not played: volume and pan must be finite numbers, ` +
+              `got volume ${optVolume} and pan ${optPan}`,
+            sound.source
+          )
+        );
+        return false;
+      }
       if (muted) return true;
-      const v = clamp(options?.volume ?? 1, 0, 1) * volume;
+      const v = clamp(optVolume, 0, 1) * volume;
       if (v === 0) return true;
-      const pan = clamp(options?.pan ?? 0, -1, 1);
+      const pan = clamp(optPan, -1, 1);
       const status = native.play(sound.id, v, pan);
       switch (status) {
         case PlayStatus.STARTED:
@@ -258,8 +279,15 @@ export function createSfx(native: NativeSfx, resolveUri: ResolveUri) {
     await native.unloadAll();
   }
 
-  /** Sets the volume every sound is multiplied by, 0 to 1. */
+  /**
+   * Sets the volume every sound is multiplied by, 0 to 1. A value that is not a finite
+   * number is reported as CONFIG and leaves the volume unchanged.
+   */
   function setVolume(value: number): void {
+    if (!Number.isFinite(value)) {
+      report(new SfxError('CONFIG', `setVolume needs a finite number, got ${value}`));
+      return;
+    }
     volume = clamp(value, 0, 1);
   }
 

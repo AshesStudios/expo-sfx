@@ -208,6 +208,16 @@ describe('play', () => {
     expect(errors[0]?.code).toBe('PLAY_FAILED');
   });
 
+  it('refuses and reports a volume or pan that is not a finite number', async () => {
+    const { sfx, native, errors } = setup();
+    await sfx.load(CLICK);
+    expect(sfx.play(CLICK, { pan: NaN })).toBe(false);
+    expect(sfx.play(CLICK, { volume: NaN })).toBe(false);
+    expect(sfx.play(CLICK, { volume: Infinity })).toBe(false);
+    expect(native.play).not.toHaveBeenCalled();
+    expect(errors.map((e) => e.code)).toEqual(['PLAY_FAILED', 'PLAY_FAILED', 'PLAY_FAILED']);
+  });
+
   it('clamps volume and pan', async () => {
     const { sfx, native } = setup();
     await sfx.load(CLICK);
@@ -237,6 +247,17 @@ describe('volume and mute', () => {
     expect(sfx.play(CLICK)).toBe(true);
     expect(native.play).toHaveBeenCalledTimes(1);
     expect(errors).toHaveLength(0);
+  });
+
+  it('keeps the global volume and reports CONFIG when given NaN', async () => {
+    const { sfx, native, errors } = setup();
+    await sfx.load(CLICK);
+    sfx.setVolume(0.5);
+    sfx.setVolume(NaN);
+    expect(sfx.getVolume()).toBe(0.5);
+    expect(errors[0]?.code).toBe('CONFIG');
+    expect(sfx.play(CLICK)).toBe(true);
+    expect(native.play).toHaveBeenLastCalledWith(1, 0.5, 0);
   });
 
   it('makes no native call at zero volume', async () => {
@@ -287,6 +308,14 @@ describe('configure', () => {
     native.configure.mockReturnValueOnce(false);
     sfx.configure({ maxVoices: 4 });
     expect(errors[0]?.code).toBe('CONFIG');
+  });
+
+  it('rejects an unknown iOS audio session option without calling native', () => {
+    const { sfx, native, errors } = setup();
+    sfx.configure({ iosAudioSession: 'playback' as 'ambient' });
+    expect(native.configure).not.toHaveBeenCalled();
+    expect(errors[0]?.code).toBe('CONFIG');
+    expect(errors[0]?.message).toContain('iosAudioSession');
   });
 
   it('rejects an invalid voice limit without calling native', () => {
