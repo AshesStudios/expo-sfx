@@ -96,6 +96,8 @@ export type SfxDiagnostics = {
   renderSampleTime?: number;
   /** iOS: voices whose sound has not finished playing back. */
   busyVoices?: number;
+  /** iOS: the last engine events (starts, failures, interruptions), as "ms event". */
+  engineEvents?: string[];
   /** Android: the ringer mode the module last saw (2 is normal). */
   ringerMode?: number;
 };

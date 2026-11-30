@@ -96,6 +96,21 @@ internal final class SfxPlayer {
   private var startedOnce = false
   private var restarts = 0
   private var inBackground = false
+  // Set while a call or Siri holds the audio: the watchdog does not fight it.
+  private var interrupted = false
+  // Whether the last start failed, so a failure streak is reported once.
+  private var startFailing = false
+  private var watchdog: DispatchSourceTimer?
+  // The last engine events, newest last, for diagnostics.
+  private var events: [String] = []
+  private let createdAt = CACurrentMediaTime()
+
+  // Records an engine event. Call under `lock`.
+  private func noteLocked(_ event: String) {
+    let ms = Int((CACurrentMediaTime() - createdAt) * 1000)
+    events.append("\(ms) \(event)")
+    if events.count > 30 { events.removeFirst(events.count - 30) }
+  }
   private var engineObserver: NSObjectProtocol?
   private var sessionObservers: [NSObjectProtocol] = []
 
@@ -225,6 +240,7 @@ internal final class SfxPlayer {
       "engineRestarts": restarts,
       "sessionCategory": session.category.rawValue,
       "outputLatencyMs": (session.outputLatency + session.ioBufferDuration) * 1000,
+      "engineEvents": events,
     ]
     if let engine {
       d["engineRunning"] = engine.isRunning
@@ -245,6 +261,8 @@ internal final class SfxPlayer {
     lock.lock()
     defer { lock.unlock() }
     inBackground = true
+    noteLocked("background")
+    stopWatchdogLocked()
     engine?.pause()
   }
 
@@ -252,7 +270,11 @@ internal final class SfxPlayer {
     lock.lock()
     defer { lock.unlock() }
     inBackground = false
-    if engine != nil { startLocked(reason: "app became active") }
+    noteLocked("active")
+    if engine != nil {
+      startLocked(reason: "app became active")
+      startWatchdogLocked()
+    }
   }
 
   func shutdown() {
@@ -295,10 +317,35 @@ internal final class SfxPlayer {
     ) { [weak self] _ in
       // Route or hardware format change: the engine has stopped itself. The handler
       // must not tear the engine down, so the restart happens on the queue.
-      self?.queue.async { self?.restart(reason: "configuration change") }
+      self?.queue.async {
+        self?.withLock { $0.noteLocked("configuration change") }
+        self?.restart(reason: "configuration change")
+      }
     }
     if sessionObservers.isEmpty { observeSession() }
     startLocked(reason: "first load")
+    if !inBackground { startWatchdogLocked() }
+  }
+
+  // Another library deactivating the shared audio session (expo-audio does, about
+  // 100 ms after its last player stops) stops this engine without any notification.
+  // While the app is in the foreground the engine is checked four times a second and
+  // started again, so the next tap finds it running instead of paying the start-up
+  // time (measured at about 124 ms on an iPhone 16 Pro Max).
+  private func startWatchdogLocked() {
+    guard watchdog == nil else { return }
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.schedule(
+      deadline: .now() + .milliseconds(250), repeating: .milliseconds(250),
+      leeway: .milliseconds(50))
+    timer.setEventHandler { [weak self] in self?.restart(reason: "found stopped") }
+    timer.resume()
+    watchdog = timer
+  }
+
+  private func stopWatchdogLocked() {
+    watchdog?.cancel()
+    watchdog = nil
   }
 
   private func observeSession() {
@@ -310,25 +357,41 @@ internal final class SfxPlayer {
       ) { [weak self] note in
         guard
           let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-          AVAudioSession.InterruptionType(rawValue: raw) == .ended
+          let type = AVAudioSession.InterruptionType(rawValue: raw)
         else { return }
-        // A call or Siri ended. Effects mix with other audio, so the engine restarts
-        // whether or not the system suggests resuming.
-        self?.queue.async { self?.restart(reason: "interruption ended") }
+        self?.queue.async {
+          guard let self else { return }
+          self.lock.lock()
+          self.interrupted = type == .began
+          self.noteLocked("interruption \(type == .began ? "began" : "ended")")
+          self.lock.unlock()
+          // A call or Siri ended. Effects mix with other audio, so the engine restarts
+          // whether or not the system suggests resuming.
+          if type == .ended { self.restart(reason: "interruption ended") }
+        }
       })
     sessionObservers.append(
       center.addObserver(
         forName: AVAudioSession.mediaServicesWereResetNotification, object: session,
         queue: nil
       ) { [weak self] _ in
-        self?.queue.async { self?.rebuild() }
+        self?.queue.async {
+          self?.withLock { $0.noteLocked("media services reset") }
+          self?.rebuild()
+        }
       })
+  }
+
+  private func withLock(_ body: (SfxPlayer) -> Void) {
+    lock.lock()
+    defer { lock.unlock() }
+    body(self)
   }
 
   private func restart(reason: String) {
     lock.lock()
     defer { lock.unlock() }
-    guard engine != nil, !inBackground else { return }
+    guard engine != nil, !inBackground, !interrupted else { return }
     startLocked(reason: reason)
   }
 
@@ -344,6 +407,7 @@ internal final class SfxPlayer {
   }
 
   private func teardownLocked() {
+    stopWatchdogLocked()
     if let o = engineObserver { NotificationCenter.default.removeObserver(o) }
     engineObserver = nil
     engine?.stop()
@@ -363,12 +427,19 @@ internal final class SfxPlayer {
     }
     do {
       try engine.start()
+      noteLocked("started (\(reason))")
       if startedOnce { restarts += 1 }
       startedOnce = true
+      startFailing = false
       return true
     } catch {
-      report(
-        "ENGINE", "could not start the audio engine (\(reason)): \(error.localizedDescription)")
+      // The watchdog retries every 250 ms; a failure streak is reported once.
+      if !startFailing {
+        noteLocked("start failed (\(reason)): \(error.localizedDescription)")
+        report(
+          "ENGINE", "could not start the audio engine (\(reason)): \(error.localizedDescription)")
+      }
+      startFailing = true
       return false
     }
   }

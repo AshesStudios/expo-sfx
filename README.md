@@ -116,10 +116,22 @@ set it, the last one wins.
   avoid. It pauses in the background and starts again when the app becomes active. It
   restarts after a route change (headphones, Bluetooth), after an interruption (call,
   Siri) ends, and is rebuilt after a media services reset. Decoded sounds survive all of
-  these. If `play()` finds the engine stopped by something else, it restarts the engine
-  and reports `ENGINE`. That one sound then pays the start-up time. A `play()` while
-  the app is in the background (JS still running) starts the paused engine and plays,
-  as Android does.
+  these. A `play()` while the app is in the background (JS still running) starts the
+  paused engine and plays, as Android does.
+
+### Coexisting with expo-audio on iOS
+
+expo-audio deactivates the shared audio session about 100 ms after its last player
+stops, unless a player was created with `keepAudioSessionActive: true`. On an
+iPhone 16 Pro Max this was observed to stop this module's engine with no notification.
+A `play()` that then had to restart it took 124 ms before the sound started. While the
+app is in the foreground the module therefore checks the engine four times a second
+and restarts it when it finds it stopped. In device tests, the next tap after a music
+cue found the engine already running and was heard. A tap within that quarter second
+can still find the engine stopped. It then restarts it itself, pays the start-up time
+and reports `ENGINE`. Creating the music player with `keepAudioSessionActive: true`
+keeps the session active, so the engine is never stopped this way.
+`getDiagnostics().engineEvents` lists the engine's recent starts and stops.
 
 ## Known limits
 
