@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android", "web"],
+  "apple": {
+    "modules": ["ExpoSfxModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.sfx.ExpoSfxModule"]
+  }
+}
