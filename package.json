@@ -1,6 +1,6 @@
 {
   "name": "@ashesstudios/expo-sfx",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Low-latency sound effects for Expo apps: SoundPool on Android, AVAudioEngine on iOS",
   "main": "build/index.js",
   "types": "build/index.d.ts",
