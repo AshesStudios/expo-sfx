@@ -23,12 +23,65 @@ const COUNT = [
 ];
 const MUSIC = require('./assets/sounds/music.m4a');
 
-Sfx.configure({ maxVoices: 12 });
+// Options that only take effect before the first load. Changing them needs an app
+// restart, since configure() is fixed once a sound is loaded.
+type Setup = {
+  respectRingerMode: boolean;
+  iosAudioSession: 'none' | 'ambient' | 'playbackMixWithOthers';
+  callSetAudioMode: boolean;
+  keepAudioSessionActive: boolean;
+};
+const SESSIONS: Setup['iosAudioSession'][] = ['none', 'ambient', 'playbackMixWithOthers'];
+
+// With EXPO_PUBLIC_BENCH_AUTORUN=1 the bench loads the clips with the default options,
+// plays each one and a burst, and logs the results to the Metro console, for a smoke run
+// on a simulator or emulator that nobody taps.
+async function autorun() {
+  const errors: string[] = [];
+  const sub = Sfx.addErrorListener((e) => errors.push(`${e.code}: ${e.message}`));
+  Sfx.configure({ maxVoices: 12 });
+  const t0 = Date.now();
+  const results = await Sfx.preload([...CLIPS.map((c) => c.source), ...COUNT]);
+  const loaded = results.filter((r) => r.status === 'fulfilled').length;
+  console.log(`[bench] loaded ${loaded}/${results.length} in ${Date.now() - t0} ms`);
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const timings: number[] = [];
+  let started = 0;
+  const timed = (source: SoundSource) => {
+    const t = performance.now();
+    if (Sfx.play(source)) started++;
+    timings.push(performance.now() - t);
+  };
+  for (const c of CLIPS) {
+    timed(c.source);
+    await wait(300);
+  }
+  for (let i = 0; i < 20; i++) {
+    timed(CLIPS[1].source);
+    await wait(50);
+  }
+  await wait(1000);
+  const sorted = [...timings].sort((x, y) => x - y);
+  console.log(
+    `[bench] plays ${timings.length}, started ${started}, play() ms median ${sorted[
+      sorted.length >> 1
+    ].toFixed(3)} max ${sorted[sorted.length - 1].toFixed(3)}`
+  );
+  console.log(`[bench] diagnostics ${JSON.stringify(Sfx.getDiagnostics())}`);
+  console.log(`[bench] errors ${JSON.stringify(errors)}`);
+  sub.remove();
+}
 
 type Stats = { plays: number; failed: number; lastMs: number; maxMs: number; totalMs: number };
 
 export default function App() {
-  const [ready, setReady] = useState('loading…');
+  const [setup, setSetup] = useState<Setup>({
+    respectRingerMode: true,
+    iosAudioSession: 'none',
+    callSetAudioMode: true,
+    keepAudioSessionActive: false,
+  });
+  const [ready, setReady] = useState('');
   const [errors, setErrors] = useState<string[]>([]);
   const [stats, setStats] = useState<Stats>({
     plays: 0,
@@ -51,16 +104,11 @@ export default function App() {
 
   useEffect(() => {
     const sub = Sfx.addErrorListener((e: SfxError) => log(`${e.code}: ${e.message}`));
-    // The same audio mode the apps that use this module set for expo-audio.
-    setAudioModeAsync({ playsInSilentMode: false, interruptionMode: 'mixWithOthers' }).catch((e) =>
-      log(`setAudioModeAsync: ${String(e)}`)
-    );
-    const started = Date.now();
-    Sfx.preload([...CLIPS.map((c) => c.source), ...COUNT]).then((results) => {
-      const ok = results.filter((r) => r.status === 'fulfilled').length;
-      setReady(`${ok}/${results.length} loaded in ${Date.now() - started} ms`);
-    });
     const poll = setInterval(() => setDiag(Sfx.getDiagnostics()), 1000);
+    if (process.env.EXPO_PUBLIC_BENCH_AUTORUN === '1') {
+      setReady('autorun: see the Metro console');
+      autorun().catch((e) => console.log(`[bench] autorun failed: ${String(e)}`));
+    }
     return () => {
       sub.remove();
       clearInterval(poll);
@@ -68,6 +116,26 @@ export default function App() {
       musicPlayer.current?.remove();
     };
   }, []);
+
+  const start = () => {
+    setReady('loading…');
+    Sfx.configure({
+      maxVoices: 12,
+      respectRingerMode: setup.respectRingerMode,
+      iosAudioSession: setup.iosAudioSession,
+    });
+    if (setup.callSetAudioMode) {
+      // The audio mode the apps that use this module set for expo-audio.
+      setAudioModeAsync({ playsInSilentMode: false, interruptionMode: 'mixWithOthers' }).catch(
+        (e) => log(`setAudioModeAsync: ${String(e)}`)
+      );
+    }
+    const started = Date.now();
+    Sfx.preload([...CLIPS.map((c) => c.source), ...COUNT]).then((results) => {
+      const ok = results.filter((r) => r.status === 'fulfilled').length;
+      setReady(`${ok}/${results.length} loaded in ${Date.now() - started} ms`);
+    });
+  };
 
   // Plays and times the synchronous call.
   const play = (source: SoundSource) => {
@@ -109,7 +177,9 @@ export default function App() {
 
   const toggleMusic = () => {
     if (!musicPlayer.current) {
-      musicPlayer.current = createAudioPlayer(MUSIC);
+      musicPlayer.current = createAudioPlayer(MUSIC, {
+        keepAudioSessionActive: setup.keepAudioSessionActive,
+      });
       musicPlayer.current.loop = true;
     }
     const p = musicPlayer.current;
@@ -126,7 +196,7 @@ export default function App() {
   // it (unless another player keeps it active). Play an effect afterwards to check the
   // engine survived.
   const musicCue = () => {
-    const cue = createAudioPlayer(MUSIC);
+    const cue = createAudioPlayer(MUSIC, { keepAudioSessionActive: setup.keepAudioSessionActive });
     cue.play();
     setBusy('music cue');
     later(2000, () => {
@@ -142,7 +212,45 @@ export default function App() {
     <SafeAreaView style={styles.root}>
       <ScrollView contentContainerStyle={styles.content}>
         <Text style={styles.title}>expo-sfx bench</Text>
-        <Text>{ready}</Text>
+        {ready === '' ? (
+          <Section title="Setup (before the first load; restart the app to change)">
+            <View style={styles.grid}>
+              <Btn
+                label={`ringer mode: ${setup.respectRingerMode ? 'respect' : 'ignore'}`}
+                onPressIn={() =>
+                  setSetup({ ...setup, respectRingerMode: !setup.respectRingerMode })
+                }
+              />
+              <Btn
+                label={`iOS session: ${setup.iosAudioSession}`}
+                onPressIn={() =>
+                  setSetup({
+                    ...setup,
+                    iosAudioSession:
+                      SESSIONS[(SESSIONS.indexOf(setup.iosAudioSession) + 1) % SESSIONS.length],
+                  })
+                }
+              />
+              <Btn
+                label={`setAudioModeAsync: ${setup.callSetAudioMode ? 'yes' : 'no'}`}
+                onPressIn={() => setSetup({ ...setup, callSetAudioMode: !setup.callSetAudioMode })}
+              />
+              <Btn
+                label={`music keepAudioSessionActive: ${setup.keepAudioSessionActive}`}
+                onPressIn={() =>
+                  setSetup({ ...setup, keepAudioSessionActive: !setup.keepAudioSessionActive })
+                }
+              />
+              <Btn label="start" onPressIn={start} />
+            </View>
+          </Section>
+        ) : (
+          <Text>
+            {ready} · ringer {setup.respectRingerMode ? 'respect' : 'ignore'} · iOS session{' '}
+            {setup.iosAudioSession} · setAudioMode {setup.callSetAudioMode ? 'yes' : 'no'} · keep
+            session {String(setup.keepAudioSessionActive)}
+          </Text>
+        )}
         <Text>{busy || ' '}</Text>
 
         <Section title="Clips (touch down plays)">
