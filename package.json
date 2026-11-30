@@ -22,7 +22,10 @@
     "avaudioengine",
     "ExpoSfx"
   ],
-  "repository": "https://github.com/AshesStudios/expo-sfx",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AshesStudios/expo-sfx.git"
+  },
   "bugs": {
     "url": "https://github.com/AshesStudios/expo-sfx/issues"
   },

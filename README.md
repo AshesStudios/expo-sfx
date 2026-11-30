@@ -9,7 +9,7 @@ triggered it, even after the app has been quiet for a while.
 - **iOS:** `AVAudioEngine` with a pool of `AVAudioPlayerNode`s on a running engine.
 - **Web:** a no-op, so apps that also build for the web bundle and run.
 
-> **Status: 0.1.0, not yet released.** Tested on one Android phone and one iPhone; see
+> **Status: 0.1.0, the first release.** Tested on one Android phone and one iPhone; see
 > [Device testing](#device-testing) for what was and was not covered.
 
 Music and long-form audio are out of scope. Keep playing those with expo-audio (or
