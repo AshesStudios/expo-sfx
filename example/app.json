@@ -8,7 +8,7 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "expo.modules.sfx.example"
+      "bundleIdentifier": "com.ashesstudios.exposfx.example"
     },
     "android": {
       "adaptiveIcon": {
@@ -18,7 +18,7 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "expo.modules.sfx.example"
+      "package": "com.ashesstudios.exposfx.example"
     },
     "web": {
       "favicon": "./assets/favicon.png"

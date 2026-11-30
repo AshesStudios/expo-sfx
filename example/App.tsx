@@ -23,6 +23,13 @@ const COUNT = [
 ];
 const MUSIC = require('./assets/sounds/music.m4a');
 
+function nameOf(source: SoundSource): string {
+  const clip = CLIPS.find((c) => c.source === source);
+  if (clip) return clip.name.replace(/ /g, '-');
+  const i = COUNT.indexOf(source);
+  return i >= 0 ? ['count3', 'count2', 'count1', 'go'][i] : String(source);
+}
+
 // Options that only take effect before the first load. Changing them needs an app
 // restart, since configure() is fixed once a sound is loaded.
 type Setup = {
@@ -97,13 +104,17 @@ export default function App() {
   const [busy, setBusy] = useState('');
   const [music, setMusic] = useState<'off' | 'playing' | 'paused'>('off');
   const musicPlayer = useRef<AudioPlayer | null>(null);
+  const cueRef = useRef<AudioPlayer | null>(null);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const log = (line: string) =>
     setErrors((e) => [`${new Date().toISOString().slice(11, 23)} ${line}`, ...e].slice(0, 30));
 
   useEffect(() => {
-    const sub = Sfx.addErrorListener((e: SfxError) => log(`${e.code}: ${e.message}`));
+    const sub = Sfx.addErrorListener((e: SfxError) => {
+      console.log(`[bench] error ${e.code}: ${e.message}`);
+      log(`${e.code}: ${e.message}`);
+    });
     const poll = setInterval(() => setDiag(Sfx.getDiagnostics()), 1000);
     if (process.env.EXPO_PUBLIC_BENCH_AUTORUN === '1') {
       setReady('autorun: see the Metro console');
@@ -114,6 +125,7 @@ export default function App() {
       clearInterval(poll);
       timers.current.forEach(clearTimeout);
       musicPlayer.current?.remove();
+      cueRef.current?.remove();
     };
   }, []);
 
@@ -130,18 +142,28 @@ export default function App() {
         (e) => log(`setAudioModeAsync: ${String(e)}`)
       );
     }
+    cuePlayer();
     const started = Date.now();
+    console.log(`[bench] start ${JSON.stringify(setup)}`);
     Sfx.preload([...CLIPS.map((c) => c.source), ...COUNT]).then((results) => {
       const ok = results.filter((r) => r.status === 'fulfilled').length;
       setReady(`${ok}/${results.length} loaded in ${Date.now() - started} ms`);
+      console.log(`[bench] loaded ${ok}/${results.length} ${JSON.stringify(Sfx.getDiagnostics())}`);
     });
   };
 
   // Plays and times the synchronous call.
   const play = (source: SoundSource) => {
+    // Read before the play, so a stopped engine shows up before play() restarts it.
+    const before = Sfx.getDiagnostics();
     const t0 = performance.now();
     const ok = Sfx.play(source, { volume: 1, pan });
     const ms = performance.now() - t0;
+    // Mirrored to the Metro console, to follow a device run from the computer.
+    console.log(
+      `[bench] play ${nameOf(source)} ok=${ok} ms=${ms.toFixed(3)} running=${before.engineRunning} ` +
+        `restarts=${before.engineRestarts} render=${before.renderSampleTime} busy=${before.busyVoices}`
+    );
     setStats((s) => ({
       plays: s.plays + 1,
       failed: s.failed + (ok ? 0 : 1),
@@ -183,6 +205,7 @@ export default function App() {
       musicPlayer.current.loop = true;
     }
     const p = musicPlayer.current;
+    console.log(`[bench] music ${music === 'playing' ? 'pause' : 'play'}`);
     if (music === 'playing') {
       p.pause();
       setMusic('paused');
@@ -194,16 +217,46 @@ export default function App() {
 
   // A 2 s music cue that then stops, so expo-audio deactivates the audio session after
   // it (unless another player keeps it active). Play an effect afterwards to check the
-  // engine survived.
-  const musicCue = () => {
-    const cue = createAudioPlayer(MUSIC, { keepAudioSessionActive: setup.keepAudioSessionActive });
+  // engine survived. One player is loaded ahead and reused: in a development build a
+  // new player fetches the file from Metro, which can take longer than the cue.
+  const cuePlayer = () => {
+    if (!cueRef.current) {
+      cueRef.current = createAudioPlayer(MUSIC, {
+        keepAudioSessionActive: setup.keepAudioSessionActive,
+      });
+    }
+    return cueRef.current;
+  };
+
+  const musicCue = async () => {
+    const cue = cuePlayer();
+    if (!cue.isLoaded) {
+      setBusy('music still loading; tap the cue again');
+      console.log('[bench] cue skipped: music not loaded yet');
+      return;
+    }
+    try {
+      await cue.seekTo(0);
+    } catch (e) {
+      log(`cue seek: ${String(e)}`);
+    }
     cue.play();
     setBusy('music cue');
+    // What expo-audio reports 1 s in, so a silent cue shows in the log as well.
+    later(1000, () =>
+      console.log(
+        `[bench] cue at 1s playing=${cue.playing} time=${cue.currentTime} ` +
+          `sfx=${JSON.stringify(Sfx.getDiagnostics())}`
+      )
+    );
     later(2000, () => {
       cue.pause();
-      cue.remove();
       setBusy('cue stopped; tap an effect');
+      console.log('[bench] music cue stopped');
     });
+    // expo-audio deactivates the session about 100 ms after the cue stops; this shows
+    // the engine's state after that, before anything is tapped.
+    later(2600, () => console.log(`[bench] after cue ${JSON.stringify(Sfx.getDiagnostics())}`));
   };
 
   const avg = stats.plays ? stats.totalMs / stats.plays : 0;
