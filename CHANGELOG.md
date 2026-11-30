@@ -16,3 +16,9 @@ All notable changes to this package are documented here. The format follows
   converted to one format at load time, and recovery from route changes, interruptions
   and media services resets.
 - Web no-op implementation.
+
+### Fixed
+
+- iOS: the engine is restarted within a quarter second when another library (such as
+  expo-audio after its last player stops) deactivates the shared audio session, which
+  had stopped it without notice and made the next play wait about 124 ms.

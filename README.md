@@ -9,11 +9,8 @@ triggered it, even after the app has been quiet for a while.
 - **iOS:** `AVAudioEngine` with a pool of `AVAudioPlayerNode`s on a running engine.
 - **Web:** a no-op, so apps that also build for the web bundle and run.
 
-> **Status: 0.1.0, not yet released.** The JS layer is unit-tested and both native
-> sides compile, but acceptance on physical Android and iOS devices (speaker and
-> Bluetooth, idle gaps, interruptions, route changes, coexistence with expo-audio) has
-> not run yet. Behaviour described below is the design; the CHANGELOG will say when it
-> has been confirmed on devices.
+> **Status: 0.1.0, not yet released.** Tested on one Android phone and one iPhone; see
+> [Device testing](#device-testing) for what was and was not covered.
 
 Music and long-form audio are out of scope. Keep playing those with expo-audio (or
 whatever you use); this module is built to run alongside it.
@@ -133,6 +130,37 @@ and reports `ENGINE`. Creating the music player with `keepAudioSessionActive: tr
 keeps the session active, so the engine is never stopped this way.
 `getDiagnostics().engineEvents` lists the engine's recent starts and stops.
 
+## Device testing
+
+Run with the example bench on an Android 16 Xiaomi phone (model 2609FRA74G) and an
+iPhone 16 Pro Max, in development builds and release builds, on the phone speaker and
+on Bluetooth earbuds. Every item below was heard as expected:
+
+- the first sound after 5 s of silence, and after 10 s on Android (the case expo-audio
+  lost there)
+- a 3-2-1-go countdown at 1 s intervals, every beat
+- 10 plays a second for 3 s, with no gaps
+- rapid repeats of one sound overlapping on separate voices (shown by the iOS log; a
+  short low thump is hard to judge by ear)
+- effects over music playing through expo-audio, with the music undisturbed
+- effects after an expo-audio music cue stops (iOS: see below)
+- effects after backgrounding and returning, and after Siri or Google Assistant
+- earbuds connected and disconnected mid-session, including during a 10/s burst (iOS)
+- iOS Silent mode silencing effects in the `ambient` category, and the Android ringer
+  set to vibrate or silent silencing them with `respectRingerMode`
+- on iOS, effects kept playing while a phone call rang and during the call, in the
+  `ambient` category; the call did not interrupt the session
+
+On Android, `dumpsys audio` showed one SoundPool player with `USAGE_GAME` /
+`CONTENT_TYPE_SONIFICATION` and one `started` event per play. A `play()` call took about
+0.1 ms in steady state on both phones, with occasional outliers of 5 to 16 ms.
+
+Not covered yet: a cellular call on Android, an interruption that actually interrupts
+the session on iOS (the restart after it ends), a media services reset, the iOS
+`playbackMixWithOthers` and `none`-with-no-category rows of the table above,
+`respectRingerMode: false`, and the web build in a browser (it is covered by unit tests
+only).
+
 ## Known limits
 
 - No playback rate. On iOS, `AVAudioPlayerNode.rate` only applies under an
@@ -146,6 +174,9 @@ keeps the session active, so the engine is never stopped this way.
   change can stop the engine on another thread between `play()`'s running check and
   the node call. A caught exception is reported as `PLAY_FAILED` and that one sound is
   lost; without the guard the app would crash.
+- Over Bluetooth, sounds arrive later than on the speaker. That is the Bluetooth
+  link's own latency (encoding, radio and decoding, commonly 100 to 250 ms), which
+  applies to all audio on the phone; the module adds nothing measurable on top.
 - Effects longer than a couple of seconds work, but they hold memory and a voice.
   Use a streaming player for anything long.
 - The web build loads nothing and plays nothing.
