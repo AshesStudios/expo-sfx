@@ -1,0 +1,63 @@
+# Stages a release on npm when a version tag (v1.2.3) is pushed. The npm trusted
+# publisher for this repository allows `npm stage publish` only, so every release
+# waits for a maintainer to approve it with 2FA on npmjs.com or with
+# `npm stage approve <stage-id>`. No npm token is stored: the job authenticates with
+# GitHub's OIDC identity.
+name: Publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  id-token: write # OIDC token for npm trusted publishing
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+
+      # Trusted publishing needs npm 11.5.1 or later; staging over OIDC was verified with
+      # 11.20.0.
+      - run: npm install -g npm@11.20.0
+
+      - name: Check the tag matches package.json
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+
+      # A version that is already published or staged cannot be staged again.
+      - name: Skip a version already on npm
+        id: exists
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if npm view "$name@$version" version > /dev/null 2>&1; then
+            echo "::notice::$name@$version is already on npm; nothing to stage"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.exists.outputs.skip != 'true'
+        run: npm ci
+
+      - if: steps.exists.outputs.skip != 'true'
+        run: npm run lint
+
+      - if: steps.exists.outputs.skip != 'true'
+        run: npm test
+
+      - if: steps.exists.outputs.skip != 'true'
+        run: npm stage publish
