@@ -168,29 +168,48 @@ internal final class SfxPlayer {
     defer { lock.unlock() }
     guard let engine, let sound = sounds[id] else { return statusNotLoaded }
     if !engine.isRunning {
-      // Something stopped the engine without a notification this player handles (for
-      // example another library deactivating the audio session). Restarting here means
-      // this sound pays the engine's start-up time, and is reported so it can be seen.
-      guard startLocked(reason: "play found it stopped") else { return statusFailed }
-      report("ENGINE", "the audio engine was stopped; restarted it to play")
+      if inBackground {
+        // Paused on purpose when the app went to the background; a play there (the app
+        // still running JS) starts it again, as Android would play.
+        guard startLocked(reason: "play in the background") else { return statusFailed }
+      } else {
+        // Something stopped the engine without a notification this player handles (for
+        // example another library deactivating the audio session). Restarting here
+        // means this sound pays the engine's start-up time, and is reported.
+        guard startLocked(reason: "play found it stopped") else { return statusFailed }
+        report("ENGINE", "the audio engine was stopped; restarted it to play")
+      }
     }
-    let voice = pickVoiceLocked(soundId: id, limit: sound.maxVoices)
+    guard let voice = pickVoiceLocked(soundId: id, limit: sound.maxVoices) else {
+      report("ENGINE", "no voices: none could be connected to the mixer")
+      return statusFailed
+    }
     tick += 1
     let wasBusy = voice.isBusy
     let generation = voice.begin()
     voice.soundId = id
     voice.startedAt = tick
-    if wasBusy {
-      // Unschedules the old buffer; its completion handler sees a newer generation.
-      voice.node.stop()
+    let node = voice.node
+    // The engine can stop on another thread (a route change) between the check above and
+    // these calls, and the node then raises an exception Swift cannot catch.
+    let exception = SfxObjC.catching {
+      if wasBusy {
+        // Unschedules the old buffer; its completion handler sees a newer generation.
+        node.stop()
+      }
+      node.volume = volume
+      node.pan = pan
+      node.scheduleBuffer(sound.buffer, completionCallbackType: .dataPlayedBack) {
+        [weak voice] _ in
+        voice?.finish(generation)
+      }
+      if !node.isPlaying { node.play() }
     }
-    voice.node.volume = volume
-    voice.node.pan = pan
-    voice.node.scheduleBuffer(sound.buffer, completionCallbackType: .dataPlayedBack) {
-      [weak voice] _ in
-      voice?.finish(generation)
+    if let exception {
+      voice.reset()
+      report("PLAY_FAILED", "the player node raised \(exception.name.rawValue): \(exception.reason ?? "")")
+      return statusFailed
     }
-    if !voice.node.isPlaying { voice.node.play() }
     return statusStarted
   }
 
@@ -210,6 +229,12 @@ internal final class SfxPlayer {
     if let engine {
       d["engineRunning"] = engine.isRunning
       d["outputSampleRate"] = engine.outputNode.outputFormat(forBus: 0).sampleRate
+      // Advances while the engine is really rendering; a second sign of life besides
+      // isRunning.
+      if let time = engine.mainMixerNode.lastRenderTime, time.isSampleTimeValid {
+        d["renderSampleTime"] = time.sampleTime
+      }
+      d["busyVoices"] = voices.filter { $0.isBusy }.count
     }
     return d
   }
@@ -348,7 +373,7 @@ internal final class SfxPlayer {
     }
   }
 
-  private func pickVoiceLocked(soundId: Int, limit: Int) -> Voice {
+  private func pickVoiceLocked(soundId: Int, limit: Int) -> Voice? {
     if limit > 0 {
       let own = voices.filter { $0.soundId == soundId && $0.isBusy }
       if own.count >= limit, let oldest = own.min(by: { $0.startedAt < $1.startedAt }) {
@@ -356,7 +381,7 @@ internal final class SfxPlayer {
       }
     }
     if let idle = voices.first(where: { !$0.isBusy }) { return idle }
-    return voices.min(by: { $0.startedAt < $1.startedAt })!
+    return voices.min(by: { $0.startedAt < $1.startedAt })
   }
 
   private func applySessionCategory() {

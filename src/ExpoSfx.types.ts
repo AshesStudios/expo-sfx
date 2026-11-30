@@ -92,6 +92,10 @@ export type SfxDiagnostics = {
   sessionCategory?: string;
   /** iOS: how many times the engine has been restarted. */
   engineRestarts?: number;
+  /** iOS: the main mixer's last render time in samples; advances while rendering. */
+  renderSampleTime?: number;
+  /** iOS: voices whose sound has not finished playing back. */
+  busyVoices?: number;
   /** Android: the ringer mode the module last saw (2 is normal). */
   ringerMode?: number;
 };

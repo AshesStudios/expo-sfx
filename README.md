@@ -9,6 +9,12 @@ triggered it, even after the app has been quiet for a while.
 - **iOS:** `AVAudioEngine` with a pool of `AVAudioPlayerNode`s on a running engine.
 - **Web:** a no-op, so apps that also build for the web bundle and run.
 
+> **Status: 0.1.0, not yet released.** The JS layer is unit-tested and both native
+> sides compile, but acceptance on physical Android and iOS devices (speaker and
+> Bluetooth, idle gaps, interruptions, route changes, coexistence with expo-audio) has
+> not run yet. Behaviour described below is the design; the CHANGELOG will say when it
+> has been confirmed on devices.
+
 Music and long-form audio are out of scope. Keep playing those with expo-audio (or
 whatever you use); this module is built to run alongside it.
 
@@ -59,18 +65,18 @@ Sfx.setMuted(!settings.sound);
 
 ## API
 
-| Function | Description |
-| --- | --- |
-| `configure(options)` | `maxVoices` (default 8): sounds playing at once across all sounds; past it the oldest playing voice is stopped. `respectRingerMode` (Android, default `true`). `iosAudioSession` (`'none'` by default, `'ambient'`, `'playbackMixWithOthers'`). Takes effect only before the first load; a later call reports `CONFIG` and changes nothing. |
-| `load(source, { maxVoices? })` | Resolves with a `Sound` handle. `source` is a `require()`d asset or a URI. A source that is loaded or loading already gives the same promise or handle. A failure rejects with an `SfxError` (`LOAD_FAILED`) and is forgotten, so the next call retries. `maxVoices` limits how many copies of this sound play at once (0, the default, means only the global limit applies). |
-| `preload(sources, options?)` | Loads several sources. Never rejects. Each failure goes to the error listeners. Resolves with one `PromiseSettledResult<Sound>` per source. |
+| Function                                 | Description                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `configure(options)`                     | `maxVoices` (default 8): sounds playing at once across all sounds; past it the oldest playing voice is stopped. `respectRingerMode` (Android, default `true`). `iosAudioSession` (`'none'` by default, `'ambient'`, `'playbackMixWithOthers'`). Takes effect only before the first load; a later call reports `CONFIG` and changes nothing.                                          |
+| `load(source, { maxVoices? })`           | Resolves with a `Sound` handle. `source` is a `require()`d asset or a URI. A source that is loaded or loading already gives the same promise or handle. A failure rejects with an `SfxError` (`LOAD_FAILED`) and is forgotten, so the next call retries. `maxVoices` limits how many copies of this sound play at once (0, the default, means only the global limit applies).        |
+| `preload(sources, options?)`             | Loads several sources. Never rejects. Each failure goes to the error listeners. Resolves with one `PromiseSettledResult<Sound>` per source.                                                                                                                                                                                                                                          |
 | `play(soundOrSource, { volume?, pan? })` | Synchronous, never throws. `volume` 0 to 1 (multiplied by the global volume), `pan` -1 to 1. Returns `true` when the sound started or was silenced on purpose: muted, zero volume, or the Android ringer. Returns `false` otherwise, and the reason goes to the error listeners. A sound that is not loaded yet is skipped and reported as `NOT_LOADED`; it is not loaded on demand. |
-| `unload(sound)` / `unloadAll()` | Frees sounds. Loads still in flight when `unloadAll()` is called are discarded when they finish (`UNLOADED`). |
-| `setVolume(v)` / `getVolume()` | Global volume, 0 to 1, applied in JS. |
-| `setMuted(m)` / `isMuted()` | Global mute. A muted `play()` makes no native call. |
-| `isLoaded(source)` | Whether `play(source)` would find the sound. |
-| `addErrorListener(fn)` | Receives every `SfxError`, whether it comes from JS or from native events. Returns `{ remove() }`. |
-| `getDiagnostics()` | Native state for test benches and bug reports, such as whether the engine is running, output latency and restarts. |
+| `unload(sound)` / `unloadAll()`          | Frees sounds. Loads still in flight when `unloadAll()` is called are discarded when they finish (`UNLOADED`).                                                                                                                                                                                                                                                                        |
+| `setVolume(v)` / `getVolume()`           | Global volume, 0 to 1, applied in JS.                                                                                                                                                                                                                                                                                                                                                |
+| `setMuted(m)` / `isMuted()`              | Global mute. A muted `play()` makes no native call.                                                                                                                                                                                                                                                                                                                                  |
+| `isLoaded(source)`                       | Whether `play(source)` would find the sound.                                                                                                                                                                                                                                                                                                                                         |
+| `addErrorListener(fn)`                   | Receives every `SfxError`, whether it comes from JS or from native events. Returns `{ remove() }`.                                                                                                                                                                                                                                                                                   |
+| `getDiagnostics()`                       | Native state for test benches and bug reports, such as whether the engine is running, output latency and restarts.                                                                                                                                                                                                                                                                   |
 
 Error codes: `NOT_LOADED`, `LOAD_FAILED`, `PLAY_FAILED`, `ENGINE` (iOS engine stopped or
 failed to restart), `CONFIG`, `UNLOADED`, `UNSUPPORTED` (web, reported once).
@@ -83,19 +89,19 @@ stopped and reused.
 
 Sources are copied to a local file by `expo-asset` and decoded by the platform. That
 means `SoundPool` / MediaCodec on Android and `AVAudioFile` on iOS. WAV (16-bit PCM)
-and M4A (AAC) are what this package tests. MP3, OGG and others depend on the platform
+and M4A (AAC) are the formats the example bench exercises. MP3, OGG and others depend on the platform
 decoders and are not tested here. Clips are held decoded in memory. On iOS that is
 32-bit float stereo at 48 kHz, about 384 KB per second of sound.
 
 ## Audio session, silent switch and ringer
 
-| Platform and setting | Effect |
-| --- | --- |
-| Android, `respectRingerMode: true` (default) | Silent unless the ringer mode is normal (vibrate and silent mute effects). Matches expo-audio with `playsInSilentMode: false`. `play()` returns `true`. |
-| Android, `respectRingerMode: false` | Plays in every ringer mode, at the media volume. |
-| iOS, `iosAudioSession: 'none'` (default) | The module does not touch the session category. Effects follow whatever the app or its music player set, for example expo-audio's `setAudioModeAsync`. `playsInSilentMode: false` gives `ambient` or `soloAmbient`, which is silenced by the switch; `true` gives `playback`, which plays despite it. If nobody sets a category, the system default applies, which Apple documents as `soloAmbient`: silenced by the switch, and it stops other apps' audio. `getDiagnostics().sessionCategory` shows the category in effect. |
-| iOS, `'ambient'` | The module sets `ambient`: silenced by the silent switch, mixes with other apps' audio. |
-| iOS, `'playbackMixWithOthers'` | The module sets `playback` with `mixWithOthers`: plays despite the silent switch, mixes with other apps' audio. |
+| Platform and setting                         | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Android, `respectRingerMode: true` (default) | Silent unless the ringer mode is normal (vibrate and silent mute effects). Matches expo-audio with `playsInSilentMode: false`. `play()` returns `true`.                                                                                                                                                                                                                                                                                                                                                                       |
+| Android, `respectRingerMode: false`          | Plays in every ringer mode, at the media volume.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| iOS, `iosAudioSession: 'none'` (default)     | The module does not touch the session category. Effects follow whatever the app or its music player set, for example expo-audio's `setAudioModeAsync`. `playsInSilentMode: false` gives `ambient` or `soloAmbient`, which is silenced by the switch; `true` gives `playback`, which plays despite it. If nobody sets a category, the system default applies, which Apple documents as `soloAmbient`: silenced by the switch, and it stops other apps' audio. `getDiagnostics().sessionCategory` shows the category in effect. |
+| iOS, `'ambient'`                             | The module sets `ambient`: silenced by the silent switch, mixes with other apps' audio.                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| iOS, `'playbackMixWithOthers'`               | The module sets `playback` with `mixWithOthers`: plays despite the silent switch, mixes with other apps' audio.                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 iOS gives apps no way to read the silent switch. Its effect comes entirely from the
 category. Set the category in one place only: if both this module and your music player
@@ -111,7 +117,9 @@ set it, the last one wins.
   restarts after a route change (headphones, Bluetooth), after an interruption (call,
   Siri) ends, and is rebuilt after a media services reset. Decoded sounds survive all of
   these. If `play()` finds the engine stopped by something else, it restarts the engine
-  and reports `ENGINE`. That one sound then pays the start-up time.
+  and reports `ENGINE`. That one sound then pays the start-up time. A `play()` while
+  the app is in the background (JS still running) starts the paused engine and plays,
+  as Android does.
 
 ## Known limits
 
@@ -122,6 +130,10 @@ set it, the last one wins.
   fixed when the pool is built.
 - Pan laws differ. Android uses a balance law (pan 0 leaves both channels at full
   volume, and panning turns the far side down). iOS uses `AVAudioMixerNode`'s pan.
+- iOS player-node calls run inside an Objective-C exception guard, because a route
+  change can stop the engine on another thread between `play()`'s running check and
+  the node call. A caught exception is reported as `PLAY_FAILED` and that one sound is
+  lost; without the guard the app would crash.
 - Effects longer than a couple of seconds work, but they hold memory and a voice.
   Use a streaming player for anything long.
 - The web build loads nothing and plays nothing.
